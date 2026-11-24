@@ -3479,6 +3479,107 @@ ORDER BY
   return result;
 };
 
+ConsultasDAO.prototype.cotasContempladasSemEntregaTotalDadosRep =
+  async function (req) {
+    let grupos = req.query.grupos;
+    const codigosGrupos = grupos?.split(",").filter((e) => e);
+    const gruposSql = codigosGrupos.map((cod) => `${cod}`).join(",");
+    const valorMinimo = req.query.valorMinimo;
+
+    let result = await this._connection(`SELECT 
+                    ct.CODIGO_GRUPO AS Grupo,
+                    ct.CODIGO_COTA  AS Cota,
+                    ct.VERSAO       AS [Versão],
+                    cl.NOME         AS Nome,
+                    step3.CEL_FINAL AS telefone1,
+                    step3.TEL_FINAL AS telefone2,
+                    cidade.nome     AS Cidade,
+                    cidade.ESTADO   AS Estado,
+                    FORMAT(ct.DATA_CONTEMPLACAO, 'dd/MM/yyyy', 'en-US') AS 'Data contemplação',
+                    ct.CODIGO_SITUACAO AS [Situação],
+                    parcelasAtraso.qtd_parcelas_atraso AS [Parcelas em atraso],
+                    (rep.CODIGO_REPRESENTANTE + ' - ' + rep.NOME) AS Representante,
+                    CAST(ev.codigo_equipe AS VARCHAR(10)) + ' - ' + ev.DESCRICAO AS Equipe,
+                    format((valoresCredito.Valor_Credito_Atualizado - valoresCredito.Valor_Bem_Entregue),'c','pt-BR') AS 'Crédito disponível'
+                FROM cotas ct
+                INNER JOIN clientes cl
+                    ON ct.CGC_CPF_CLIENTE = cl.CGC_CPF_CLIENTE
+                  AND ct.tipo = cl.tipo
+                INNER JOIN REPRESENTANTES rep
+                    ON ct.CODIGO_REPRESENTANTE = rep.CODIGO_REPRESENTANTE
+                INNER JOIN EQUIPES_VENDAS ev
+                    ON rep.CODIGO_EQUIPE = ev.CODIGO_EQUIPE
+                OUTER APPLY (
+                    SELECT 
+                        REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(LTRIM(RTRIM(cl.CELULAR)), '-', ''), ' ', ''), '(', ''), ')', ''), '.', ''), '+', '') AS CEL_RAW,
+                        REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(LTRIM(RTRIM(cl.FONE_FAX)), '-', ''), ' ', ''), '(', ''), ')', ''), '.', ''), '+', '') AS TEL_RAW,
+                        CAST(TRY_CAST(cl.DDD_RESIDENCIAL AS INT) AS VARCHAR) AS DDD_CLEAN
+                ) step1
+                OUTER APPLY (
+                    SELECT 
+                        CASE 
+                            WHEN step1.CEL_RAW LIKE '550%' AND LEN(step1.CEL_RAW) >= 13 THEN SUBSTRING(step1.CEL_RAW, 4, 20)
+                            WHEN step1.CEL_RAW LIKE '55%'  AND LEN(step1.CEL_RAW) >= 12 THEN SUBSTRING(step1.CEL_RAW, 3, 20)
+                            WHEN step1.CEL_RAW LIKE '0%'   AND LEN(step1.CEL_RAW) >= 11 THEN SUBSTRING(step1.CEL_RAW, 2, 20)
+                            ELSE step1.CEL_RAW
+                        END AS CEL_NORM,
+                        CASE 
+                            WHEN step1.TEL_RAW LIKE '550%' AND LEN(step1.TEL_RAW) >= 13 THEN SUBSTRING(step1.TEL_RAW, 4, 20)
+                            WHEN step1.TEL_RAW LIKE '55%'  AND LEN(step1.TEL_RAW) >= 12 THEN SUBSTRING(step1.TEL_RAW, 3, 20)
+                            WHEN step1.TEL_RAW LIKE '0%'   AND LEN(step1.TEL_RAW) >= 11 THEN SUBSTRING(step1.TEL_RAW, 2, 20)
+                            ELSE step1.TEL_RAW
+                        END AS TEL_NORM
+                ) step2
+                OUTER APPLY (
+                    SELECT 
+                        CASE 
+                            WHEN NULLIF(step2.CEL_NORM, '') IS NULL THEN ''
+                            WHEN LEN(step2.CEL_NORM) <= 9 THEN ISNULL(step1.DDD_CLEAN, '') + step2.CEL_NORM
+                            ELSE step2.CEL_NORM
+                        END AS CEL_FINAL,
+                        CASE 
+                            WHEN NULLIF(step2.TEL_NORM, '') IS NULL THEN ''
+                            WHEN LEN(step2.TEL_NORM) <= 9 THEN ISNULL(step1.DDD_CLEAN, '') + step2.TEL_NORM
+                            ELSE step2.TEL_NORM
+                        END AS TEL_FINAL
+                ) step3
+                OUTER APPLY (
+                    SELECT COUNT(*) AS qtd_parcelas_atraso
+                    FROM NewconPlus.dbo.LZ_vw_Consorciado_Financeiro vw
+                    WHERE vw.Grupo  = ct.CODIGO_GRUPO
+                      AND vw.Cota   = ct.CODIGO_COTA
+                      AND vw.Versao = ct.VERSAO
+                      AND CAST(vw.Data_Vencimento AS DATE) < CAST(GETDATE() AS DATE)
+                      AND vw.Data_Pagamento IS NULL
+                ) parcelasAtraso
+                OUTER APPLY (
+                    SELECT 
+                        [Valor_Credito_Atualizado],
+                        [Valor_Bem_Entregue]
+                    FROM [NewconPlus].[dbo].[Dados_Autorizacao_Faturamento] daf
+                    WHERE daf.Codigo_Grupo = ct.CODIGO_GRUPO 
+                      AND daf.Codigo_Cota = ct.CODIGO_COTA
+                ) valoresCredito
+                OUTER APPLY (
+                    SELECT 
+                        cid.NOME,
+                        cid.ESTADO
+                    FROM CIDADES cid
+                    WHERE cl.CODIGO_CIDADE = cid.CODIGO_CIDADE
+                ) cidade
+                WHERE ct.codigo_grupo IN (${gruposSql})
+                  AND ct.VERSAO = 0
+                  AND ct.DATA_CONTEMPLACAO IS NOT NULL
+                  AND ct.DATA_ENTREGA_BEM IS NULL
+                  AND (valoresCredito.Valor_Credito_Atualizado - ISNULL(valoresCredito.Valor_Bem_Entregue, 0)) >= ${valorMinimo}
+                ORDER BY 
+                    ct.CODIGO_GRUPO,
+                    ct.CODIGO_COTA,
+                    ct.VERSAO;
+`);
+    return result;
+  };
+
 ConsultasDAO.prototype.buscarTaxasPorIds = async function (arrayDeIds) {
   if (!arrayDeIds || arrayDeIds.length === 0) return [];
 

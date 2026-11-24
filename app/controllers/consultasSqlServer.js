@@ -287,6 +287,18 @@ module.exports.cotasContempladasSemEntregaParcAtraso = async function (
   res.send(resConsulta);
 };
 
+module.exports.cotasContempladasSemEntregaTotalDadosRep = async function (
+  application,
+  req,
+  res,
+) {
+  var connection = application.config.dbConnection;
+  var consultaModel = new application.app.models.ConsultasDAO(connection);
+  var resConsulta =
+    await consultaModel.cotasContempladasSemEntregaTotalDadosRep(req);
+  res.send(resConsulta);
+};
+
 module.exports.cotasContempladasComEntregaParcAtraso = async function (
   application,
   req,

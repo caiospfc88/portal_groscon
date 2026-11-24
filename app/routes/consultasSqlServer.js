@@ -214,6 +214,17 @@ module.exports = function (application) {
   );
 
   application.get(
+    "/cotasContempladasSemEntregaTotalDadosRep",
+    function (req, res) {
+      application.app.controllers.consultasSqlServer.cotasContempladasSemEntregaTotalDadosRep(
+        application,
+        req,
+        res,
+      );
+    },
+  );
+
+  application.get(
     "/cotasContempladasComEntregaParcAtraso",
     function (req, res) {
       application.app.controllers.consultasSqlServer.cotasContempladasComEntregaParcAtraso(
