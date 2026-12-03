@@ -6,6 +6,22 @@ const {
   cancelarGravameSNG,
 } = require("../utils/b3Integration");
 
+function limparObservacaoB3(texto) {
+  if (!texto) return undefined;
+
+  const limpo = String(texto)
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "") // Remove acentos
+    .replace(/[^a-zA-Z0-9 ]/g, " ") // Troca pontuação, símbolos e quebras de linha por espaço
+    .replace(/\s+/g, " ") // Reduz múltiplos espaços para apenas um
+    .trim()
+    .toUpperCase()
+    .substring(0, 65)
+    .trim(); // Garante que o corte não deixe espaço sobrando no final
+
+  return limpo.length > 0 ? limpo : undefined;
+}
+
 // 1. LISTAR GRAVAMES
 module.exports.listarGravames = async function (req, res) {
   try {
@@ -28,6 +44,8 @@ module.exports.cadastrarGravame = async function (req, res) {
   try {
     const dados = req.body;
     const idGravameLocal = dados.idGravameLocal;
+    const { txtObservacao, ...restoContrato } = dados.contrato;
+    const obsSanitizada = limparObservacaoB3(txtObservacao);
 
     const payloadB3 = {
       data: {
@@ -49,6 +67,7 @@ module.exports.cadastrarGravame = async function (req, res) {
         financiado: dados.financiado,
         contrato: {
           ...dados.contrato,
+          ...(obsSanitizada ? { txtObservacao: obsSanitizada } : {}),
           codTipoApontamento: 3,
         },
       },
@@ -305,6 +324,7 @@ module.exports.alterarContratoGravameLocal = async function (req, res) {
     const { numContrato } = req.params;
     const dados = req.body;
     const models = require("../../db/models");
+    const obsSanitizada = limparObservacaoB3(dados.contrato.txtObservacao);
 
     // Mapeamento EXATO do payload exigido pelo Swagger (ContratoAltDadosReq)
     const payloadAlteracao = {
@@ -372,7 +392,7 @@ module.exports.alterarContratoGravameLocal = async function (req, res) {
           numDocumentoRecebedor: dados.contrato.numDocumentoRecebedor,
           codGrupoConsorcio: dados.contrato.codGrupoConsorcio,
           numCotaConsorcio: Number(dados.contrato.numCotaConsorcio),
-          txtObservacao: dados.contrato.txtObservacao || "",
+          ...(obsSanitizada ? { txtObservacao: obsSanitizada } : {}),
         },
       },
     };
@@ -450,6 +470,7 @@ module.exports.transferirPropriedadeGravame = async function (req, res) {
   try {
     const dados = req.body;
     const models = require("../../db/models");
+    const obsSanitizada = limparObservacaoB3(dados.contrato.txtObservacao);
 
     // Mapeamento EXATO do payload exigido pelo Swagger (ApontamentoTransfDadosReq)
     const payloadTransferencia = {
@@ -529,7 +550,7 @@ module.exports.transferirPropriedadeGravame = async function (req, res) {
           numDocumentoRecebedor: dados.contrato.numDocumentoRecebedor,
           codGrupoConsorcio: dados.contrato.codGrupoConsorcio,
           numCotaConsorcio: Number(dados.contrato.numCotaConsorcio),
-          txtObservacao: dados.contrato.txtObservacao || "",
+          ...(obsSanitizada ? { txtObservacao: obsSanitizada } : {}),
         },
       },
     };
