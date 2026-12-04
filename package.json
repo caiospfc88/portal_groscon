@@ -21,6 +21,7 @@
     "express-session": "^1.17.3",
     "faker": "^5.5.3",
     "file-saver": "^2.0.5",
+    "form-data": "^4.0.6",
     "fs": "^0.0.1-security",
     "jsonwebtoken": "^9.0.2",
     "mssql": "^11.0.0",

@@ -63,6 +63,18 @@ module.exports = (sequelize, DataTypes) => {
       foreignKey: "usuario_aprovador_id",
       as: "atualizacoes_aprovadas",
     });
+    models.usuarios.hasMany(models.processos_representantes, {
+      foreignKey: "usuario_criador_id",
+      as: "processos_representantes_criados",
+    });
+    models.usuarios.hasMany(models.processos_representantes, {
+      foreignKey: "responsavel_atual_id",
+      as: "processos_representantes_responsavel",
+    });
+    models.usuarios.hasMany(models.processo_representante_historicos, {
+      foreignKey: "usuario_id",
+      as: "movimentacoes_representantes",
+    });
   };
 
   // Antes de criar -> hash sempre (como já tinha)
