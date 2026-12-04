@@ -26,9 +26,8 @@ services:
       - MYSQL_USER=root
       - MYSQL_PORT=3306
     volumes:
-      # Lado esquerdo: Pasta na máquina Ubuntu (Host)
-      # Lado direito: Pasta dentro do container Docker (onde o multer salva)
       - /opt/meussistemas/audios_recuperacao:/usr/src/app/uploads/audios
+      - /opt/meussistemas/processos_representantes:/usr/src/app/uploads/processos_representantes
       - ./certs:/usr/src/app/certs
 # The commented out section below is an example of how to define a PostgreSQL
 # database that your application can use. `depends_on` tells Docker Compose to
