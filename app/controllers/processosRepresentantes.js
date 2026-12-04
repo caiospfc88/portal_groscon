@@ -658,6 +658,9 @@ module.exports.enviarParaZapSign = async function (req, res) {
       telefoneLimpo = telefoneLimpo.slice(2);
     }
 
+    const exigirSelfie = Boolean(signatario?.exigirSelfie);
+    const exigirFotoDocumento = Boolean(signatario?.exigirFotoDocumento);
+
     const payloadZapSign = {
       name: `Contrato Representante - ${processo.representante_nome} (${processo.protocolo})`,
       base64_pdf: pdfBase64,
@@ -673,6 +676,8 @@ module.exports.enviarParaZapSign = async function (req, res) {
           send_automatic_whatsapp: Boolean(
             signatario?.enviarWhatsApp && telefoneLimpo,
           ),
+          require_selfie_photo: exigirSelfie,
+          require_document_photo: exigirFotoDocumento,
         },
       ],
     };
@@ -704,6 +709,16 @@ module.exports.enviarParaZapSign = async function (req, res) {
       zapsign_enviado_em: agora,
     });
 
+    const validacoesExigidas = [
+      exigirSelfie && "Selfie",
+      exigirFotoDocumento && "Foto do Documento",
+    ].filter(Boolean);
+
+    const sufixoValidacoes =
+      validacoesExigidas.length > 0
+        ? ` | Validações: ${validacoesExigidas.join(" + ")}`
+        : "";
+
     const userId = getUserIdFromReq(req);
     await models.processo_representante_historicos.create({
       processo_id: processo.id,
@@ -717,7 +732,7 @@ module.exports.enviarParaZapSign = async function (req, res) {
       qtd_anexos: 1,
       observacao:
         observacao ||
-        `Contrato "${docContrato.nome_original}" enviado via ZapSign (Token: ${zapData.token}).`,
+        `Contrato "${docContrato.nome_original}" enviado via ZapSign (Token: ${zapData.token})${sufixoValidacoes}.`,
     });
 
     const atualizado = await buscarProcessoCompleto(processo.id);
