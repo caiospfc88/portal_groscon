@@ -8,6 +8,9 @@ module.exports = {
     database: process.env.DB_BASE,
     host: process.env.DB_HOST,
     dialect: "mysql",
+    dialectOptions: {
+      allowPublicKeyRetrieval: true,
+    },
     logging: console.log,
   },
   development: {
@@ -16,6 +19,9 @@ module.exports = {
     database: process.env.DB_BASE,
     host: process.env.DB_HOST,
     dialect: "mysql",
+    dialectOptions: {
+      allowPublicKeyRetrieval: true,
+    },
     logging: console.log,
   },
   test: {
@@ -24,6 +30,9 @@ module.exports = {
     database: process.env.DB_BASE,
     host: process.env.DB_HOST,
     dialect: "mysql",
+    dialectOptions: {
+      allowPublicKeyRetrieval: true,
+    },
     logging: console.log,
   },
   production: {
@@ -32,6 +41,9 @@ module.exports = {
     database: process.env.DB_BASE,
     host: process.env.DB_HOST,
     dialect: "mysql",
+    dialectOptions: {
+      allowPublicKeyRetrieval: true,
+    },
     logging: console.log,
   },
 };
