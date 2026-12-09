@@ -3994,6 +3994,7 @@ ConsultasDAO.prototype.veiculosPorSituacao = async function (req) {
                 ct.CODIGO_GRUPO AS grupo,
                 ct.CODIGO_COTA AS cota,
                 ct.VERSAO AS versao,
+                ct.CODIGO_SITUACAO as situacao,
                 ct.CGC_CPF_CLIENTE AS 'cpf/cnpj',
                 cl.NOME AS nome,
                 cid.NOME AS cidade,
