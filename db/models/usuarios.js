@@ -75,6 +75,14 @@ module.exports = (sequelize, DataTypes) => {
       foreignKey: "usuario_id",
       as: "movimentacoes_representantes",
     });
+    models.usuarios.hasOne(models.avaliacao360_participantes, {
+      foreignKey: "usuario_id",
+      as: "participacao360",
+    });
+    models.usuarios.hasMany(models.avaliacao360_respostas, {
+      foreignKey: "avaliado_id",
+      as: "avaliacoes360_recebidas",
+    });
   };
 
   // Antes de criar -> hash sempre (como já tinha)
