@@ -3,7 +3,7 @@ const models = require("../../db/models");
 const axios = require("axios");
 require("dotenv").config();
 
-const OPENAI_MODEL = process.env.OPENAI_MODEL || "gpt-4o-mini";
+const OPENAI_MODEL = process.env.OPENAI_MODEL || "gpt-6.2-sol";
 
 const TOPICOS_360 = [
   {
@@ -897,7 +897,6 @@ module.exports.gerarResumoComOpenAI = async function (req, res) {
       "https://api.openai.com/v1/chat/completions",
       {
         model: OPENAI_MODEL,
-        temperature: 0.4,
         messages: [
           { role: "system", content: systemPrompt },
           { role: "user", content: userPrompt },
