@@ -10,9 +10,9 @@ module.exports = function (application) {
     function (req, res) {
       application.app.controllers.mural_dados.listarDadosMuralAnualSemestre1(
         req,
-        res
+        res,
       );
-    }
+    },
   );
   application.get(
     "/listarDadosMuralAnualSemestre2",
@@ -20,9 +20,9 @@ module.exports = function (application) {
     function (req, res) {
       application.app.controllers.mural_dados.listarDadosMuralAnualSemestre2(
         req,
-        res
+        res,
       );
-    }
+    },
   );
   application.get("/consultarDadosMural", verifyJWT, function (req, res) {
     application.app.controllers.mural_dados.consultarDadosMural(req, res);
@@ -38,5 +38,11 @@ module.exports = function (application) {
   });
   application.post("/filtrarDadosMural", verifyJWT, function (req, res) {
     application.app.controllers.mural_dados.filtrarDadosMural(req, res);
+  });
+  application.get("/listarAnosMural", verifyJWT, function (req, res) {
+    application.app.controllers.mural_dados.listarAnosMural(req, res);
+  });
+  application.post("/criarAnoMural", verifyJWT, function (req, res) {
+    application.app.controllers.mural_dados.criarAnoMural(req, res);
   });
 };
