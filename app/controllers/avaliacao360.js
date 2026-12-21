@@ -3,6 +3,7 @@ const models = require("../../db/models");
 const axios = require("axios");
 require("dotenv").config();
 
+const sequelize = models.sequelize;
 const OPENAI_MODEL = process.env.OPENAI_MODEL || "gpt-6.2-sol";
 
 const TOPICOS_360 = [
@@ -433,7 +434,7 @@ module.exports.salvarParticipantes = async function (req, res) {
 };
 
 // ====================================================================
-// 5. ADMIN: LISTAR RESUMO GERAL DOS AVALIADOS POR SEMESTRE
+// 5. ADMIN: LISTAR RESUMO GERAL DOS AVALIADOS + ADESÃO DOS AVALIADORES
 // ====================================================================
 module.exports.listarResultadosResumo = async function (req, res) {
   try {
@@ -442,42 +443,62 @@ module.exports.listarResultadosResumo = async function (req, res) {
 
     const cicloSelecionado = getCicloFromReq(req);
 
-    const [totalAtivos, passivos, respostasCiclo, resumosCiclo, ciclosBanco] =
-      await Promise.all([
-        models.avaliacao360_participantes.count({ where: { ativo: true } }),
-        models.avaliacao360_participantes.findAll({
-          where: { passivo: true },
-          include: [
-            {
-              model: models.usuarios,
-              as: "usuario",
-              attributes: ["id", "nome", "sobrenome", "email", "acesso"],
-            },
+    const [
+      participantesConfig,
+      respostasCiclo,
+      contagemPorAvaliador,
+      resumosCiclo,
+      ciclosBanco,
+    ] = await Promise.all([
+      models.avaliacao360_participantes.findAll({
+        include: [
+          {
+            model: models.usuarios,
+            as: "usuario",
+            attributes: ["id", "nome", "sobrenome", "login", "email", "acesso"],
+          },
+        ],
+      }),
+      // Não seleciona avaliador_id para manter os resultados dos avaliados totalmente anônimos
+      models.avaliacao360_respostas.findAll({
+        where: { ciclo: cicloSelecionado },
+        attributes: [
+          "id",
+          "avaliado_id",
+          "nota_1",
+          "nota_2",
+          "nota_3",
+          "nota_4",
+          "nota_5",
+          "nota_6",
+          "nota_7",
+          "media_notas",
+        ],
+      }),
+      // Contagem agregada apenas por avaliador (sem expor quais colegas foram avaliados)
+      models.avaliacao360_respostas.findAll({
+        attributes: [
+          "avaliador_id",
+          [
+            sequelize.fn(
+              "COUNT",
+              sequelize.fn("DISTINCT", sequelize.col("avaliado_id")),
+            ),
+            "totalFeitas",
           ],
-        }),
-        models.avaliacao360_respostas.findAll({
-          where: { ciclo: cicloSelecionado },
-          attributes: [
-            "id",
-            "avaliado_id",
-            "nota_1",
-            "nota_2",
-            "nota_3",
-            "nota_4",
-            "nota_5",
-            "nota_6",
-            "nota_7",
-            "media_notas",
-          ],
-        }),
-        models.avaliacao360_resumos.findAll({
-          where: { ciclo: cicloSelecionado },
-        }),
-        models.avaliacao360_respostas.findAll({
-          attributes: ["ciclo"],
-          group: ["ciclo"],
-        }),
-      ]);
+        ],
+        where: { ciclo: cicloSelecionado },
+        group: ["avaliador_id"],
+        raw: true,
+      }),
+      models.avaliacao360_resumos.findAll({
+        where: { ciclo: cicloSelecionado },
+      }),
+      models.avaliacao360_respostas.findAll({
+        attributes: ["ciclo"],
+        group: ["ciclo"],
+      }),
+    ]);
 
     // Combina ciclos existentes no banco + ciclos semestrais padrão
     const setCiclos = new Set([
@@ -490,6 +511,24 @@ module.exports.listarResultadosResumo = async function (req, res) {
       b.localeCompare(a),
     );
 
+    const participantesValidos = participantesConfig.filter(
+      (p) =>
+        p.usuario &&
+        String(p.usuario.acesso || "").toLowerCase() !== "bloqueado",
+    );
+
+    const ativosValidos = participantesValidos.filter((p) => Boolean(p.ativo));
+    const passivosValidos = participantesValidos.filter((p) =>
+      Boolean(p.passivo),
+    );
+
+    const totalAtivos = ativosValidos.length;
+    const passivosIds = new Set(
+      passivosValidos.map((p) => Number(p.usuario.id)),
+    );
+    const totalPassivosConfig = passivosIds.size;
+
+    // --- 5.1 RESUMO DOS AVALIADOS (AVALIAÇÕES RECEBIDAS) ---
     const mapaRespostas = new Map();
     respostasCiclo.forEach((r) => {
       const key = Number(r.avaliado_id);
@@ -503,32 +542,49 @@ module.exports.listarResultadosResumo = async function (req, res) {
     });
 
     // Inclui também quem recebeu avaliações naquele semestre mesmo se não for mais passivo hoje
-    const idsPassivos = new Set(
-      passivos.filter((p) => p.usuario).map((p) => Number(p.usuario.id)),
-    );
-    const idsExtras = Array.from(mapaRespostas.keys()).filter(
-      (id) => !idsPassivos.has(id),
+    const idsAvaliadosExtras = Array.from(mapaRespostas.keys()).filter(
+      (id) => !passivosIds.has(id),
     );
 
-    let usuariosExtras = [];
-    if (idsExtras.length > 0) {
-      usuariosExtras = await models.usuarios.findAll({
-        where: { id: idsExtras },
-        attributes: ["id", "nome", "sobrenome", "email"],
+    // --- 5.2 ACOMPANHAMENTO DOS AVALIADORES (AVALIAÇÕES REALIZADAS) ---
+    const mapaFeitas = new Map();
+    contagemPorAvaliador.forEach((row) => {
+      mapaFeitas.set(Number(row.avaliador_id), Number(row.totalFeitas || 0));
+    });
+
+    const idsAtivosValidos = new Set(
+      ativosValidos.map((p) => Number(p.usuario.id)),
+    );
+    const idsAvaliadoresExtras = Array.from(mapaFeitas.keys()).filter(
+      (id) => !idsAtivosValidos.has(id),
+    );
+
+    // Busca em uma única consulta eventuais usuários extras (de semestres passados ou bloqueados)
+    const idsUsuariosExtras = Array.from(
+      new Set([...idsAvaliadosExtras, ...idsAvaliadoresExtras]),
+    );
+
+    const mapaUsuariosExtras = new Map();
+    if (idsUsuariosExtras.length > 0) {
+      const extras = await models.usuarios.findAll({
+        where: { id: idsUsuariosExtras },
+        attributes: ["id", "nome", "sobrenome", "login", "email", "acesso"],
       });
+      extras.forEach((u) => mapaUsuariosExtras.set(Number(u.id), u));
     }
 
     const todosAvaliados = [
-      ...passivos
-        .filter((p) => p.usuario)
-        .map((p) => ({
-          usuario: p.usuario,
-          ativo: Boolean(p.ativo),
-        })),
-      ...usuariosExtras.map((u) => ({
-        usuario: u,
-        ativo: false,
+      ...passivosValidos.map((p) => ({
+        usuario: p.usuario,
+        ativo: Boolean(p.ativo),
       })),
+      ...idsAvaliadosExtras
+        .map((id) => mapaUsuariosExtras.get(id))
+        .filter(Boolean)
+        .map((u) => ({
+          usuario: u,
+          ativo: false,
+        })),
     ];
 
     const resultados = todosAvaliados
@@ -584,6 +640,65 @@ module.exports.listarResultadosResumo = async function (req, res) {
       })
       .sort((a, b) => a.nome.localeCompare(b.nome, "pt-BR"));
 
+    const montarItemAdesao = (usuario, isAtivo) => {
+      const uid = Number(usuario.id);
+      const ehPassivo = passivosIds.has(uid);
+      // Quem também é passivo não avalia a si mesmo
+      const totalParaAvaliar = isAtivo
+        ? Math.max(0, totalPassivosConfig - (ehPassivo ? 1 : 0))
+        : 0;
+      const avaliacoesFeitas = mapaFeitas.get(uid) || 0;
+      const faltantes = Math.max(0, totalParaAvaliar - avaliacoesFeitas);
+      const percentual =
+        totalParaAvaliar > 0
+          ? Math.min(
+              100,
+              Math.round((avaliacoesFeitas / totalParaAvaliar) * 100),
+            )
+          : 100;
+
+      let status = "CONCLUIDO";
+      if (totalParaAvaliar > 0) {
+        if (avaliacoesFeitas === 0) status = "PENDENTE";
+        else if (avaliacoesFeitas < totalParaAvaliar) status = "EM_ANDAMENTO";
+      }
+
+      return {
+        usuarioId: uid,
+        nome: usuario.nome || "",
+        sobrenome: usuario.sobrenome || "",
+        login: usuario.login || "",
+        email: usuario.email || "",
+        ativo: isAtivo,
+        passivo: ehPassivo,
+        avaliacoesFeitas,
+        totalParaAvaliar,
+        faltantes,
+        percentual,
+        status,
+      };
+    };
+
+    const pesoStatus = { PENDENTE: 0, EM_ANDAMENTO: 1, CONCLUIDO: 2 };
+
+    const acompanhamentoAvaliadores = [
+      ...ativosValidos.map((p) => montarItemAdesao(p.usuario, true)),
+      ...idsAvaliadoresExtras
+        .map((id) => mapaUsuariosExtras.get(id))
+        .filter(Boolean)
+        .map((u) => montarItemAdesao(u, false)),
+    ].sort((a, b) => {
+      if (pesoStatus[a.status] !== pesoStatus[b.status]) {
+        return pesoStatus[a.status] - pesoStatus[b.status];
+      }
+      if (a.ativo !== b.ativo) return a.ativo ? -1 : 1;
+      if (b.faltantes !== a.faltantes) return b.faltantes - a.faltantes;
+      return `${a.nome} ${a.sobrenome}`.localeCompare(
+        `${b.nome} ${b.sobrenome}`,
+        "pt-BR",
+      );
+    });
+
     return res.json({
       ciclo: cicloSelecionado,
       cicloAtual: getCicloAtual(),
@@ -591,6 +706,7 @@ module.exports.listarResultadosResumo = async function (req, res) {
       totalAtivos,
       totalPassivos: resultados.length,
       resultados,
+      acompanhamentoAvaliadores,
     });
   } catch (err) {
     console.error("Erro listarResultadosResumo:", err);
