@@ -60,7 +60,6 @@ function gerarCiclosBase() {
   const semAtual = agora.getMonth() < 6 ? 1 : 2;
 
   const lista = [];
-  // Garante a partir de 2026-2 até 1 ano à frente
   for (let ano = 2026; ano <= anoAtual + 1; ano++) {
     for (let sem = 1; sem <= 2; sem++) {
       if (ano === 2026 && sem === 1) continue;
@@ -103,7 +102,6 @@ async function verificarAdmin(req, res) {
   return user;
 }
 
-// Upsert do resumo específico do semestre
 async function salvarResumoPorCiclo(ciclo, usuarioId, textoResumo) {
   const existente = await models.avaliacao360_resumos.findOne({
     where: { ciclo, usuario_id: usuarioId },
@@ -119,6 +117,40 @@ async function salvarResumoPorCiclo(ciclo, usuarioId, textoResumo) {
     usuario_id: usuarioId,
     resumo_geral: textoResumo,
   });
+}
+
+async function obterStatusCiclo(ciclo) {
+  const registro = await models.avaliacao360_ciclos.findOne({
+    where: { ciclo },
+    include: [
+      {
+        model: models.usuarios,
+        as: "publicadoPor",
+        attributes: ["id", "nome", "sobrenome"],
+        required: false,
+      },
+    ],
+  });
+
+  if (!registro) {
+    return {
+      ciclo,
+      publicado: false,
+      publicadoEm: null,
+      publicadoPor: null,
+    };
+  }
+
+  const nomePublicador = registro.publicadoPor
+    ? `${registro.publicadoPor.nome} ${registro.publicadoPor.sobrenome || ""}`.trim()
+    : null;
+
+  return {
+    ciclo,
+    publicado: Boolean(registro.publicado),
+    publicadoEm: registro.publicado_em || null,
+    publicadoPor: nomePublicador,
+  };
 }
 
 // ====================================================================
@@ -192,7 +224,6 @@ module.exports.listarMeusAvaliados = async function (req, res) {
         };
       })
       .sort((a, b) => {
-        // Pendentes primeiro, depois ordem alfabética
         if (a.jaAvaliado !== b.jaAvaliado) return a.jaAvaliado ? 1 : -1;
         return a.nome.localeCompare(b.nome, "pt-BR");
       });
@@ -340,7 +371,233 @@ module.exports.registrarAvaliacao = async function (req, res) {
 };
 
 // ====================================================================
-// 3. ADMIN: LISTAR PARTICIPANTES (CONFIGURAÇÃO ATIVO / PASSIVO)
+// 3. USUÁRIO: MINHA MÉDIA (NOTAS SEMPRE VISÍVEIS + STATUS DOS TEXTOS)
+// ====================================================================
+module.exports.obterMinhaMedia = async function (req, res) {
+  try {
+    const userId = getUserIdFromReq(req);
+    if (!userId) {
+      return res.status(401).json({ error: "Usuário não autenticado." });
+    }
+
+    const cicloAtual = getCicloAtual();
+
+    const [participacao, statusAtual, ciclosPublicados, respostas] =
+      await Promise.all([
+        models.avaliacao360_participantes.findOne({
+          where: { usuario_id: userId },
+          attributes: ["passivo"],
+        }),
+        obterStatusCiclo(cicloAtual),
+        models.avaliacao360_ciclos.findAll({
+          where: { publicado: true },
+          attributes: ["ciclo"],
+          order: [["ciclo", "DESC"]],
+        }),
+        models.avaliacao360_respostas.findAll({
+          where: {
+            ciclo: cicloAtual,
+            avaliado_id: userId,
+          },
+          attributes: ["media_notas"],
+        }),
+      ]);
+
+    const ultimoCicloPublicado = ciclosPublicados[0]?.ciclo || null;
+    const totalAvaliacoes = respostas.length;
+    const mediaGeral =
+      totalAvaliacoes > 0
+        ? Number(
+            (
+              respostas.reduce((acc, r) => acc + Number(r.media_notas), 0) /
+              totalAvaliacoes
+            ).toFixed(2),
+          )
+        : null;
+
+    return res.json({
+      ciclo: cicloAtual,
+      passivo: Boolean(participacao?.passivo),
+      publicado: Boolean(statusAtual.publicado),
+      publicadoEm: statusAtual.publicadoEm,
+      ultimoCicloPublicado,
+      totalAvaliacoes,
+      mediaGeral,
+    });
+  } catch (err) {
+    console.error("Erro obterMinhaMedia:", err);
+    return res
+      .status(500)
+      .json({ error: "Erro ao consultar sua média da avaliação 360." });
+  }
+};
+
+// ====================================================================
+// 4. USUÁRIO: MEUS RESULTADOS (NOTAS SEMPRE VISÍVEIS; TEXTOS SÓ SE PUBLICADO)
+// ====================================================================
+module.exports.obterMeusResultados = async function (req, res) {
+  try {
+    const userId = getUserIdFromReq(req);
+    if (!userId) {
+      return res.status(401).json({ error: "Usuário não autenticado." });
+    }
+
+    const cicloSelecionado = getCicloFromReq(req);
+
+    const [participacao, statusCiclo, ciclosRespostas, ciclosPublicados] =
+      await Promise.all([
+        models.avaliacao360_participantes.findOne({
+          where: { usuario_id: userId },
+          attributes: ["passivo"],
+        }),
+        obterStatusCiclo(cicloSelecionado),
+        models.avaliacao360_respostas.findAll({
+          where: { avaliado_id: userId },
+          attributes: ["ciclo"],
+          group: ["ciclo"],
+        }),
+        models.avaliacao360_ciclos.findAll({
+          where: { publicado: true },
+          attributes: ["ciclo"],
+          order: [["ciclo", "DESC"]],
+        }),
+      ]);
+
+    const setCiclos = new Set([
+      getCicloAtual(),
+      cicloSelecionado,
+      ...ciclosRespostas.map((c) => c.ciclo).filter(Boolean),
+      ...ciclosPublicados.map((c) => c.ciclo).filter(Boolean),
+    ]);
+    const ciclosDisponiveis = Array.from(setCiclos).sort((a, b) =>
+      b.localeCompare(a),
+    );
+
+    const textosLiberados = Boolean(statusCiclo.publicado);
+
+    // Quando não publicado, nem seleciona colunas de comentários/opinião geral no banco
+    const atributosResposta = textosLiberados
+      ? [
+          "id",
+          "nota_1",
+          "comentario_1",
+          "nota_2",
+          "comentario_2",
+          "nota_3",
+          "comentario_3",
+          "nota_4",
+          "comentario_4",
+          "nota_5",
+          "comentario_5",
+          "nota_6",
+          "comentario_6",
+          "nota_7",
+          "comentario_7",
+          "opiniao_geral",
+          "media_notas",
+        ]
+      : [
+          "nota_1",
+          "nota_2",
+          "nota_3",
+          "nota_4",
+          "nota_5",
+          "nota_6",
+          "nota_7",
+          "media_notas",
+        ];
+
+    const [respostas, resumoCiclo] = await Promise.all([
+      models.avaliacao360_respostas.findAll({
+        where: {
+          ciclo: cicloSelecionado,
+          avaliado_id: userId,
+        },
+        attributes: atributosResposta,
+        order: textosLiberados
+          ? [
+              ["media_notas", "DESC"],
+              ["id", "ASC"],
+            ]
+          : undefined,
+      }),
+      textosLiberados
+        ? models.avaliacao360_resumos.findOne({
+            where: { ciclo: cicloSelecionado, usuario_id: userId },
+          })
+        : Promise.resolve(null),
+    ]);
+
+    const qtd = respostas.length;
+
+    const mediasTopicos = TOPICOS_360.map((t) => {
+      const media =
+        qtd > 0
+          ? Number(
+              (
+                respostas.reduce(
+                  (acc, r) => acc + Number(r[`nota_${t.numero}`]),
+                  0,
+                ) / qtd
+              ).toFixed(2),
+            )
+          : 0;
+
+      return {
+        topico: t.numero,
+        titulo: t.titulo,
+        media,
+      };
+    });
+
+    const mediaGeral =
+      qtd > 0
+        ? Number(
+            (
+              respostas.reduce((acc, r) => acc + Number(r.media_notas), 0) / qtd
+            ).toFixed(2),
+          )
+        : null;
+
+    const avaliacoesAnonimas = textosLiberados
+      ? respostas.map((r, index) => ({
+          id: r.id,
+          codigoAnonimo: `Feedback Anônimo #${index + 1}`,
+          media: Number(r.media_notas),
+          opiniaoGeral: r.opiniao_geral,
+          itens: [1, 2, 3, 4, 5, 6, 7].map((num) => ({
+            topico: num,
+            nota: Number(r[`nota_${num}`]),
+            comentario: r[`comentario_${num}`],
+          })),
+        }))
+      : [];
+
+    return res.json({
+      ciclo: cicloSelecionado,
+      ciclosDisponiveis,
+      passivo: Boolean(participacao?.passivo),
+      publicado: textosLiberados,
+      publicadoEm: statusCiclo.publicadoEm,
+      totalAvaliacoes: qtd,
+      mediaGeral,
+      mediasTopicos,
+      resumoGeral: textosLiberados ? resumoCiclo?.resumo_geral || "" : "",
+      resumoAtualizadoEm: textosLiberados
+        ? resumoCiclo?.updatedAt || null
+        : null,
+      avaliacoes: avaliacoesAnonimas,
+    });
+  } catch (err) {
+    console.error("Erro obterMeusResultados:", err);
+    return res
+      .status(500)
+      .json({ error: "Erro ao carregar seus feedbacks da avaliação 360." });
+  }
+};
+
+// ====================================================================
+// 5. ADMIN: LISTAR PARTICIPANTES (CONFIGURAÇÃO ATIVO / PASSIVO)
 // ====================================================================
 module.exports.listarParticipantes = async function (req, res) {
   try {
@@ -385,7 +642,7 @@ module.exports.listarParticipantes = async function (req, res) {
 };
 
 // ====================================================================
-// 4. ADMIN: SALVAR CONFIGURAÇÃO EM LOTE (ATIVO / PASSIVO)
+// 6. ADMIN: SALVAR CONFIGURAÇÃO EM LOTE (ATIVO / PASSIVO)
 // ====================================================================
 module.exports.salvarParticipantes = async function (req, res) {
   try {
@@ -434,7 +691,54 @@ module.exports.salvarParticipantes = async function (req, res) {
 };
 
 // ====================================================================
-// 5. ADMIN: LISTAR RESUMO GERAL DOS AVALIADOS + ADESÃO DOS AVALIADORES
+// 7. ADMIN: PUBLICAR / OCULTAR COMENTÁRIOS E RESUMO DE UM SEMESTRE
+// ====================================================================
+module.exports.alterarPublicacaoCiclo = async function (req, res) {
+  try {
+    const admin = await verificarAdmin(req, res);
+    if (!admin) return;
+
+    const ciclo = getCicloFromReq(req);
+    const publicar = Boolean(req.body?.publicado);
+
+    const existente = await models.avaliacao360_ciclos.findOne({
+      where: { ciclo },
+    });
+
+    const payload = {
+      publicado: publicar,
+      publicado_em: publicar ? new Date() : null,
+      publicado_por_id: publicar ? admin.id : null,
+    };
+
+    if (existente) {
+      await existente.update(payload);
+    } else {
+      await models.avaliacao360_ciclos.create({
+        ciclo,
+        ...payload,
+      });
+    }
+
+    const statusCiclo = await obterStatusCiclo(ciclo);
+
+    return res.json({
+      sucesso: true,
+      mensagem: publicar
+        ? `Comentários e resumo do ciclo ${ciclo} publicados para os colaboradores!`
+        : `Comentários e resumo do ciclo ${ciclo} ocultados novamente.`,
+      statusCiclo,
+    });
+  } catch (err) {
+    console.error("Erro alterarPublicacaoCiclo:", err);
+    return res
+      .status(500)
+      .json({ error: "Erro ao atualizar status de publicação do semestre." });
+  }
+};
+
+// ====================================================================
+// 8. ADMIN: RESUMO DOS AVALIADOS + ADESÃO DOS AVALIADORES + STATUS CICLO
 // ====================================================================
 module.exports.listarResultadosResumo = async function (req, res) {
   try {
@@ -449,6 +753,7 @@ module.exports.listarResultadosResumo = async function (req, res) {
       contagemPorAvaliador,
       resumosCiclo,
       ciclosBanco,
+      statusCiclo,
     ] = await Promise.all([
       models.avaliacao360_participantes.findAll({
         include: [
@@ -459,7 +764,6 @@ module.exports.listarResultadosResumo = async function (req, res) {
           },
         ],
       }),
-      // Não seleciona avaliador_id para manter os resultados dos avaliados totalmente anônimos
       models.avaliacao360_respostas.findAll({
         where: { ciclo: cicloSelecionado },
         attributes: [
@@ -475,7 +779,6 @@ module.exports.listarResultadosResumo = async function (req, res) {
           "media_notas",
         ],
       }),
-      // Contagem agregada apenas por avaliador (sem expor quais colegas foram avaliados)
       models.avaliacao360_respostas.findAll({
         attributes: [
           "avaliador_id",
@@ -498,9 +801,9 @@ module.exports.listarResultadosResumo = async function (req, res) {
         attributes: ["ciclo"],
         group: ["ciclo"],
       }),
+      obterStatusCiclo(cicloSelecionado),
     ]);
 
-    // Combina ciclos existentes no banco + ciclos semestrais padrão
     const setCiclos = new Set([
       ...gerarCiclosBase(),
       getCicloAtual(),
@@ -528,7 +831,6 @@ module.exports.listarResultadosResumo = async function (req, res) {
     );
     const totalPassivosConfig = passivosIds.size;
 
-    // --- 5.1 RESUMO DOS AVALIADOS (AVALIAÇÕES RECEBIDAS) ---
     const mapaRespostas = new Map();
     respostasCiclo.forEach((r) => {
       const key = Number(r.avaliado_id);
@@ -541,12 +843,10 @@ module.exports.listarResultadosResumo = async function (req, res) {
       mapaResumos.set(Number(r.usuario_id), r);
     });
 
-    // Inclui também quem recebeu avaliações naquele semestre mesmo se não for mais passivo hoje
     const idsAvaliadosExtras = Array.from(mapaRespostas.keys()).filter(
       (id) => !passivosIds.has(id),
     );
 
-    // --- 5.2 ACOMPANHAMENTO DOS AVALIADORES (AVALIAÇÕES REALIZADAS) ---
     const mapaFeitas = new Map();
     contagemPorAvaliador.forEach((row) => {
       mapaFeitas.set(Number(row.avaliador_id), Number(row.totalFeitas || 0));
@@ -559,7 +859,6 @@ module.exports.listarResultadosResumo = async function (req, res) {
       (id) => !idsAtivosValidos.has(id),
     );
 
-    // Busca em uma única consulta eventuais usuários extras (de semestres passados ou bloqueados)
     const idsUsuariosExtras = Array.from(
       new Set([...idsAvaliadosExtras, ...idsAvaliadoresExtras]),
     );
@@ -643,7 +942,6 @@ module.exports.listarResultadosResumo = async function (req, res) {
     const montarItemAdesao = (usuario, isAtivo) => {
       const uid = Number(usuario.id);
       const ehPassivo = passivosIds.has(uid);
-      // Quem também é passivo não avalia a si mesmo
       const totalParaAvaliar = isAtivo
         ? Math.max(0, totalPassivosConfig - (ehPassivo ? 1 : 0))
         : 0;
@@ -703,6 +1001,7 @@ module.exports.listarResultadosResumo = async function (req, res) {
       ciclo: cicloSelecionado,
       cicloAtual: getCicloAtual(),
       ciclosDisponiveis,
+      statusCiclo,
       totalAtivos,
       totalPassivos: resultados.length,
       resultados,
@@ -717,7 +1016,7 @@ module.exports.listarResultadosResumo = async function (req, res) {
 };
 
 // ====================================================================
-// 6. ADMIN: DETALHAR AVALIAÇÕES ANÔNIMAS DE UM COLABORADOR NO SEMESTRE
+// 9. ADMIN: DETALHAR AVALIAÇÕES ANÔNIMAS DE UM COLABORADOR NO SEMESTRE
 // ====================================================================
 module.exports.detalharResultadosAvaliado = async function (req, res) {
   try {
@@ -738,7 +1037,6 @@ module.exports.detalharResultadosAvaliado = async function (req, res) {
       models.avaliacao360_resumos.findOne({
         where: { ciclo: cicloSelecionado, usuario_id: avaliadoId },
       }),
-      // NUNCA selecionar avaliador_id — garantia total de anonimato
       models.avaliacao360_respostas.findAll({
         where: {
           ciclo: cicloSelecionado,
@@ -839,7 +1137,7 @@ module.exports.detalharResultadosAvaliado = async function (req, res) {
 };
 
 // ====================================================================
-// 7. ADMIN: SALVAR RESUMO CONSOLIDADO DO AVALIADO NO SEMESTRE
+// 10. ADMIN: SALVAR RESUMO CONSOLIDADO DO AVALIADO NO SEMESTRE
 // ====================================================================
 module.exports.salvarResumoAvaliado = async function (req, res) {
   try {
@@ -868,56 +1166,8 @@ module.exports.salvarResumoAvaliado = async function (req, res) {
   }
 };
 
-module.exports.obterMinhaMedia = async function (req, res) {
-  try {
-    const userId = getUserIdFromReq(req);
-    if (!userId) {
-      return res.status(401).json({ error: "Usuário não autenticado." });
-    }
-
-    const cicloAtual = getCicloAtual();
-
-    const [participacao, respostas] = await Promise.all([
-      models.avaliacao360_participantes.findOne({
-        where: { usuario_id: userId },
-        attributes: ["passivo"],
-      }),
-      models.avaliacao360_respostas.findAll({
-        where: {
-          ciclo: cicloAtual,
-          avaliado_id: userId,
-        },
-        attributes: ["media_notas"],
-      }),
-    ]);
-
-    const totalAvaliacoes = respostas.length;
-    const mediaGeral =
-      totalAvaliacoes > 0
-        ? Number(
-            (
-              respostas.reduce((acc, r) => acc + Number(r.media_notas), 0) /
-              totalAvaliacoes
-            ).toFixed(2),
-          )
-        : null;
-
-    return res.json({
-      ciclo: cicloAtual,
-      passivo: Boolean(participacao?.passivo),
-      totalAvaliacoes,
-      mediaGeral,
-    });
-  } catch (err) {
-    console.error("Erro obterMinhaMedia:", err);
-    return res
-      .status(500)
-      .json({ error: "Erro ao consultar sua média da avaliação 360." });
-  }
-};
-
 // ====================================================================
-// 8. ADMIN: GERAR ANÁLISE E RESUMO VIA OPENAI (POR SEMESTRE)
+// 11. ADMIN: GERAR ANÁLISE E RESUMO VIA OPENAI (POR SEMESTRE)
 // ====================================================================
 module.exports.gerarResumoComOpenAI = async function (req, res) {
   try {

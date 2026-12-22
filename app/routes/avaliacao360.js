@@ -1,7 +1,7 @@
 const { verifyJWT } = require("../utils/auth");
 
 module.exports = function (application) {
-  // === ROTAS DO AVALIADOR (USUÁRIO COMUM) ===
+  // === ROTAS DO AVALIADOR / COLABORADOR ===
   application.get(
     "/avaliacao360/meus-avaliados",
     verifyJWT,
@@ -17,6 +17,14 @@ module.exports = function (application) {
   application.get("/avaliacao360/minha-media", verifyJWT, function (req, res) {
     application.app.controllers.avaliacao360.obterMinhaMedia(req, res);
   });
+
+  application.get(
+    "/avaliacao360/meus-resultados",
+    verifyJWT,
+    function (req, res) {
+      application.app.controllers.avaliacao360.obterMeusResultados(req, res);
+    },
+  );
 
   // === ROTAS ADMINISTRATIVAS ===
   application.get(
@@ -67,6 +75,14 @@ module.exports = function (application) {
     verifyJWT,
     function (req, res) {
       application.app.controllers.avaliacao360.gerarResumoComOpenAI(req, res);
+    },
+  );
+
+  application.put(
+    "/avaliacao360/admin/ciclo/publicacao",
+    verifyJWT,
+    function (req, res) {
+      application.app.controllers.avaliacao360.alterarPublicacaoCiclo(req, res);
     },
   );
 };
